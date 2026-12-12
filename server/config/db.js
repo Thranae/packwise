@@ -1,9 +1,15 @@
 import mongoose from 'mongoose';
 import env from './env.js';
 
+mongoose.set('strictQuery', true);
+mongoose.set('sanitizeFilter', true);
+
 const connectDB = async () => {
   try {
-    const conn = await mongoose.connect(env.MONGO_URI);
+    const conn = await mongoose.connect(env.MONGO_URI, {
+      serverSelectionTimeoutMS: 5000,
+      autoIndex: env.NODE_ENV !== 'production',
+    });
 
     console.log(`MongoDB connected: ${conn.connection.host}`);
 

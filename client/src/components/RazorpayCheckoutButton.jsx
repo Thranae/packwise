@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import axios from 'axios';
+import api from '@/services/api';
 
 export const RazorpayCheckoutButton = ({
   amount = 49900, // ₹499 in paise (min 100 paise)
@@ -13,10 +13,6 @@ export const RazorpayCheckoutButton = ({
 }) => {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
-
-  const getApiUrl = () => {
-    return import.meta.env?.VITE_API_URL || '/api';
-  };
 
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
@@ -42,10 +38,8 @@ export const RazorpayCheckoutButton = ({
         throw new Error('Could not load Razorpay SDK. Please check your internet connection.');
       }
 
-      const apiUrl = getApiUrl();
-
-      // 2. STEP 1: Call Backend create-order
-      const orderResponse = await axios.post(`${apiUrl}/create-order`, {
+      // 2. STEP 1: Call Backend create-order (authenticated via api)
+      const orderResponse = await api.post('/create-order', {
         amount,
         currency,
         receipt: `receipt_${Date.now()}`,
@@ -57,7 +51,10 @@ export const RazorpayCheckoutButton = ({
         throw new Error('Backend failed to return order_id');
       }
 
-      const razorpayKey = key_id || import.meta.env?.VITE_RAZORPAY_KEY_ID || 'rzp_test_U3yA0Th7GB3iXU';
+      const razorpayKey = key_id || import.meta.env?.VITE_RAZORPAY_KEY_ID;
+      if (!razorpayKey) {
+        throw new Error('Payment gateway key unavailable');
+      }
 
       // 3. STEP 2: Configure and open Razorpay modal
       const options = {
@@ -79,8 +76,8 @@ export const RazorpayCheckoutButton = ({
         handler: async (response) => {
           try {
             setLoading(true);
-            // 4. STEP 3: Call Backend verify-payment
-            const verifyResponse = await axios.post(`${apiUrl}/verify-payment`, {
+            // 4. STEP 3: Call Backend verify-payment (authenticated via api)
+            const verifyResponse = await api.post('/verify-payment', {
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,

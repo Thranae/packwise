@@ -2,12 +2,19 @@ import twilio from 'twilio';
 import schedule from 'node-schedule';
 
 const scheduledJobs = new Map();
+const PHONE_RE = /^\+?[1-9]\d{7,14}$/;
+
+const jobKeyFor = (req, phoneNumber) => {
+  const userId = String(req.user?._id || req.user?.id || '');
+  return `${userId}:${String(phoneNumber).trim()}`;
+};
 
 export const sendReminder = async (req, res) => {
   const { phoneNumber, departureTime, customScheduledTime } = req.body;
+  const cleanPhone = String(phoneNumber || '').trim();
 
-  if (!phoneNumber) {
-    return res.status(400).json({ success: false, message: 'Phone number is required' });
+  if (!cleanPhone || !PHONE_RE.test(cleanPhone)) {
+    return res.status(400).json({ success: false, message: 'A valid international phone number is required' });
   }
   
   if (!departureTime && !customScheduledTime) {
@@ -23,11 +30,12 @@ export const sendReminder = async (req, res) => {
   }
   
   const now = new Date();
+  const jobKey = jobKeyFor(req, cleanPhone);
 
-  // Cancel any existing job for this number
-  if (scheduledJobs.has(phoneNumber)) {
-    scheduledJobs.get(phoneNumber).cancel();
-    scheduledJobs.delete(phoneNumber);
+  // Cancel any existing job for this user+number pair
+  if (scheduledJobs.has(jobKey)) {
+    scheduledJobs.get(jobKey).cancel();
+    scheduledJobs.delete(jobKey);
   }
 
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -40,10 +48,10 @@ export const sendReminder = async (req, res) => {
     // Mock the scheduling logic in memory as well
     if (scheduledTime > now) {
       const mockJob = schedule.scheduleJob(scheduledTime, () => {
-         console.log(`Mock SMS executed for ${phoneNumber}`);
-         scheduledJobs.delete(phoneNumber);
+         console.log(`Mock SMS executed for ${cleanPhone}`);
+         scheduledJobs.delete(jobKey);
       });
-      scheduledJobs.set(phoneNumber, mockJob);
+      scheduledJobs.set(jobKey, mockJob);
     }
     
     return res.status(200).json({ 
@@ -63,9 +71,9 @@ export const sendReminder = async (req, res) => {
       const message = await client.messages.create({
         body: messageBody,
         from: twilioNumber,
-        to: phoneNumber
+        to: cleanPhone
       });
-      console.log(`SMS sent immediately to ${phoneNumber}. SID: ${message.sid}`);
+      console.log(`SMS sent immediately to ${cleanPhone}. SID: ${message.sid}`);
       return res.status(200).json({ 
         success: true, 
         message: 'SMS reminder sent immediately (scheduled time is close)!',
@@ -79,19 +87,19 @@ export const sendReminder = async (req, res) => {
         const message = await client.messages.create({
           body: messageBody,
           from: twilioNumber,
-          to: phoneNumber
+          to: cleanPhone
         });
-        console.log(`Scheduled SMS sent to ${phoneNumber}. SID: ${message.sid}`);
+        console.log(`Scheduled SMS sent to ${cleanPhone}. SID: ${message.sid}`);
       } catch (err) {
         console.error("Failed to send scheduled SMS:", err);
       } finally {
-        scheduledJobs.delete(phoneNumber); // Cleanup after execution
+        scheduledJobs.delete(jobKey); // Cleanup after execution
       }
     });
 
-    scheduledJobs.set(phoneNumber, job);
+    scheduledJobs.set(jobKey, job);
 
-    console.log(`SMS scheduled for ${scheduledTime.toLocaleString()} to ${phoneNumber}.`);
+    console.log(`SMS scheduled for ${scheduledTime.toLocaleString()} to ${cleanPhone}.`);
     
     return res.status(200).json({ 
       success: true, 
@@ -106,10 +114,10 @@ export const sendReminder = async (req, res) => {
     
     if (scheduledTime > now) {
       const mockJob = schedule.scheduleJob(scheduledTime, () => {
-         console.log(`Mock SMS executed for ${phoneNumber} at ${new Date().toLocaleString()}`);
-         scheduledJobs.delete(phoneNumber);
+         console.log(`Mock SMS executed for ${cleanPhone} at ${new Date().toLocaleString()}`);
+         scheduledJobs.delete(jobKey);
       });
-      scheduledJobs.set(phoneNumber, mockJob);
+      scheduledJobs.set(jobKey, mockJob);
       
       return res.status(200).json({ 
         success: true, 
@@ -129,14 +137,16 @@ export const sendReminder = async (req, res) => {
 
 export const cancelReminder = (req, res) => {
   const { phoneNumber } = req.body;
-  if (!phoneNumber) {
+  const cleanPhone = String(phoneNumber || '').trim();
+  if (!cleanPhone) {
     return res.status(400).json({ success: false, message: 'Phone number is required' });
   }
 
-  if (scheduledJobs.has(phoneNumber)) {
-    scheduledJobs.get(phoneNumber).cancel();
-    scheduledJobs.delete(phoneNumber);
-    console.log(`Cancelled scheduled SMS for ${phoneNumber}`);
+  const jobKey = jobKeyFor(req, cleanPhone);
+  if (scheduledJobs.has(jobKey)) {
+    scheduledJobs.get(jobKey).cancel();
+    scheduledJobs.delete(jobKey);
+    console.log(`Cancelled scheduled SMS for ${cleanPhone}`);
     return res.status(200).json({ success: true, message: 'SMS reminder cancelled successfully' });
   }
 

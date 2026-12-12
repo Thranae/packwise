@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import aiService from '../services/ai.service.js';
 import Cache from '../models/Cache.js';
 import itineraryOptimizerService from '../services/itineraryOptimizer.service.js';
@@ -191,14 +192,20 @@ export const optimizeItinerary = async (req, res) => {
 export const generateMemoryJournal = async (req, res) => {
   try {
     const { tripId } = req.body;
-    const trip = tripId ? await Trip.findById(tripId).lean() : req.body.trip;
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    let trip = req.body.trip;
+    if (tripId) {
+      if (!mongoose.Types.ObjectId.isValid(tripId)) return res.status(400).json({ error: 'Invalid trip ID' });
+      trip = await Trip.findOne({ _id: tripId, user: userId }).lean();
+    }
     if (!trip) return res.status(404).json({ error: 'Trip not found' });
 
     const journal = await aiService.generateMemoryJournal(trip);
 
-    // Save journal back to the trip document
     if (tripId) {
-      await Trip.findByIdAndUpdate(tripId, { memoryJournal: journal });
+      await Trip.findOneAndUpdate({ _id: tripId, user: userId }, { memoryJournal: journal });
     }
 
     res.json(journal);
@@ -263,8 +270,15 @@ export const geocodeRoute = async (req, res) => {
 export const sendTripNotification = async (req, res) => {
   try {
     const { tripId, message } = req.body;
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
     if (!tripId || !message) return res.status(400).json({ error: 'tripId and message required' });
-    await notificationsService.notifyTripUser(tripId, message);
+    if (!mongoose.Types.ObjectId.isValid(tripId)) return res.status(400).json({ error: 'Invalid trip ID' });
+
+    const owned = await Trip.findOne({ _id: tripId, user: userId }).select('_id').lean();
+    if (!owned) return res.status(404).json({ error: 'Trip not found' });
+
+    await notificationsService.notifyTripUser(tripId, String(message).slice(0, 500));
     res.json({ success: true, message: 'Notification sent' });
   } catch (err) {
     res.status(500).json({ error: err.message });

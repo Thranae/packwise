@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import tripScoreService from '../services/tripScore.service.js';
 import Trip from '../models/Trip.js';
 import Cache from '../models/Cache.js';
@@ -6,11 +7,16 @@ export const getTripScore = async (req, res) => {
   try {
     const { tripId } = req.params;
     const bodyTrip = req.body.trip;
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
 
-    // Accept either a tripId (DB lookup) or inline trip data
+    // Accept either a tripId (owned DB lookup) or inline trip data
     let trip = bodyTrip;
     if (!trip && tripId) {
-      trip = await Trip.findById(tripId).lean();
+      if (!mongoose.Types.ObjectId.isValid(tripId)) {
+        return res.status(400).json({ error: 'Invalid trip ID' });
+      }
+      trip = await Trip.findOne({ _id: tripId, user: userId }).lean();
     }
 
     if (!trip) return res.status(404).json({ error: 'Trip not found' });

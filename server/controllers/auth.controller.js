@@ -79,9 +79,16 @@ export const getMe = catchAsync(async (req, res) => {
 
 export const updatePreferences = catchAsync(async (req, res) => {
   const user = req.user;
+  const { budget, males, females, styles } = req.body || {};
+  const allowedUpdates = {};
+  if (['Budget', 'Medium', 'Luxury'].includes(budget)) allowedUpdates.budget = budget;
+  if (Number.isInteger(males) && males >= 0 && males <= 20) allowedUpdates.males = males;
+  if (Number.isInteger(females) && females >= 0 && females <= 20) allowedUpdates.females = females;
+  if (Array.isArray(styles)) allowedUpdates.styles = styles.filter((s) => typeof s === 'string').slice(0, 12);
+
   user.travelPreferences = {
-    ...user.travelPreferences,
-    ...req.body
+    ...(user.travelPreferences?.toObject ? user.travelPreferences.toObject() : user.travelPreferences),
+    ...allowedUpdates,
   };
   await user.save();
   ApiResponse.send(res, 200, 'Preferences updated successfully', user);

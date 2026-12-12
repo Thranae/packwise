@@ -39,15 +39,20 @@ export const signupUser = async ({ name, email, password, gender, travelPreferen
 
 export const verifySignupOtp = async (email, otpCode) => {
   const normalizedEmail = email.toLowerCase();
-  const hashedOtp = crypto.createHash('sha256').update(otpCode).digest('hex');
+  const hashedOtp = crypto.createHash('sha256').update(String(otpCode).trim()).digest('hex');
 
   const user = await User.findOne({ 
     email: normalizedEmail, 
-    otp: hashedOtp, 
     otpExpires: { $gt: Date.now() } 
   }).select('+otp +otpExpires');
 
-  if (!user) {
+  if (!user || !user.otp) {
+    throw new ApiError(400, 'Invalid or expired OTP');
+  }
+
+  const a = Buffer.from(user.otp, 'utf8');
+  const b = Buffer.from(hashedOtp, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     throw new ApiError(400, 'Invalid or expired OTP');
   }
 
@@ -97,7 +102,10 @@ export const googleAuthUser = async (accessToken) => {
       headers: { Authorization: `Bearer ${accessToken}` }
     });
     
-    const { email, name, picture, sub: googleId } = res.data;
+    const { email, name, picture, sub: googleId, email_verified } = res.data;
+    if (!email || email_verified === false) {
+      throw new ApiError(401, 'Google account email is not verified');
+    }
 
     let user = await User.findOne({ email });
 
@@ -143,12 +151,11 @@ export const generateOtpAndSendEmail = async (email) => {
     throw new ApiError(404, 'Account does not exist. Please create an account.');
   }
 
-  // Generate 6 digit OTP
+  // Generate 6 digit OTP and store only its SHA-256 digest
   const otp = crypto.randomInt(100000, 999999).toString();
-  // Set expiration to 10 minutes from now
   const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
 
-  user.otp = otp;
+  user.otp = crypto.createHash('sha256').update(otp).digest('hex');
   user.otpExpires = otpExpires;
   await user.save();
 
@@ -210,12 +217,15 @@ export const verifyOtpAndLogin = async ({ email, otp }) => {
     throw new ApiError(400, 'OTP has expired');
   }
 
-  const hashedInput = crypto.createHash('sha256').update(otp).digest('hex');
-  if (user.otp !== hashedInput) {
+  const hashedInput = crypto.createHash('sha256').update(String(otp).trim()).digest('hex');
+  const a = Buffer.from(user.otp, 'utf8');
+  const b = Buffer.from(hashedInput, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     throw new ApiError(401, 'Invalid OTP');
   }
 
-  // Clear OTP
+  // Clear OTP and mark verified
+  user.isVerified = true;
   user.otp = undefined;
   user.otpExpires = undefined;
   await user.save();

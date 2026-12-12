@@ -1,7 +1,29 @@
+import mongoose from 'mongoose';
 import Trip from '../models/Trip.js';
+import ApiError from '../utils/ApiError.js';
 import { catchAsync } from '../utils/catchAsync.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import * as geminiService from '../services/geminiService.js';
+
+const requireUserId = (req) => {
+  const id = req.user?._id || req.user?.id;
+  if (!id) throw new ApiError(401, 'Authentication required');
+  return id;
+};
+
+const ALLOWED_TRIP_FIELDS = [
+  'destination', 'country', 'startDate', 'endDate', 'travelers', 'budget', 'currency',
+  'travelStyle', 'interests', 'status', 'heroImage', 'itinerary', 'packingList',
+  'recommendations', 'tips', 'weather', 'budgetDetails', 'memoryJournal', 'isFavorite'
+];
+
+const pickTripFields = (source) => {
+  const clean = {};
+  for (const key of ALLOWED_TRIP_FIELDS) {
+    if (source && source[key] !== undefined) clean[key] = source[key];
+  }
+  return clean;
+};
 
 export const estimateTripBudget = (countryOrDest, days = 7, travelers = 1, style = 'standard') => {
   const c = String(countryOrDest || '').toLowerCase();
@@ -90,7 +112,7 @@ export const estimateTripBudget = (countryOrDest, days = 7, travelers = 1, style
 
 export const generateTrip = catchAsync(async (req, res) => {
   const { prompt } = req.body;
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
+  const userId = requireUserId(req);
   
   const est = estimateTripBudget(prompt, 7, 2, 'standard');
 
@@ -114,21 +136,29 @@ export const generateTrip = catchAsync(async (req, res) => {
 });
 
 export const modifyTrip = catchAsync(async (req, res) => {
+  const userId = requireUserId(req);
   const { currentTrip, message } = req.body;
-  
-  const updatedTripData = await geminiService.chatWithTrip(currentTrip, message);
-  delete updatedTripData._id;
-  
-  const updatedTrip = await Trip.findByIdAndUpdate(
-    currentTrip._id, 
-    { $set: updatedTripData }, 
-    { new: true }
+  if (!currentTrip?._id || !mongoose.Types.ObjectId.isValid(currentTrip._id)) {
+    throw new ApiError(400, 'Valid trip identifier is required');
+  }
+
+  const ownedTrip = await Trip.findOne({ _id: currentTrip._id, user: userId });
+  if (!ownedTrip) {
+    return ApiResponse.send(res, 404, 'Trip not found');
+  }
+
+  const updatedTripData = pickTripFields(await geminiService.chatWithTrip(ownedTrip.toObject(), message));
+
+  const updatedTrip = await Trip.findOneAndUpdate(
+    { _id: ownedTrip._id, user: userId },
+    { $set: updatedTripData },
+    { new: true, runValidators: true }
   );
   ApiResponse.send(res, 200, 'Trip modified successfully', updatedTrip);
 });
 
 export const getUserTrips = catchAsync(async (req, res) => {
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
+  const userId = requireUserId(req);
   const trips = await Trip.find({ user: userId }).sort({ createdAt: -1 });
 
   // Auto-heal any legacy trips with budget: 0 so client receives realistic country budgets
@@ -148,8 +178,8 @@ export const getUserTrips = catchAsync(async (req, res) => {
 });
 
 export const createTrip = catchAsync(async (req, res) => {
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
-  const body = { ...req.body };
+  const userId = requireUserId(req);
+  const body = pickTripFields(req.body);
 
   let numericBudget = Number(body.budget);
   if (!Number.isFinite(numericBudget) || numericBudget <= 0) {
@@ -171,32 +201,30 @@ export const createTrip = catchAsync(async (req, res) => {
 });
 
 export const deleteTrip = catchAsync(async (req, res) => {
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
+  const userId = requireUserId(req);
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return ApiResponse.send(res, 400, 'Invalid trip ID');
   const trip = await Trip.findOneAndDelete({ _id: req.params.id, user: userId });
   if (!trip) return ApiResponse.send(res, 404, 'Trip not found');
   ApiResponse.send(res, 200, 'Trip deleted successfully');
 });
 
 export const duplicateTrip = catchAsync(async (req, res) => {
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
+  const userId = requireUserId(req);
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return ApiResponse.send(res, 400, 'Invalid trip ID');
   const trip = await Trip.findOne({ _id: req.params.id, user: userId });
   if (!trip) return ApiResponse.send(res, 404, 'Trip not found');
 
-  const tripObj = trip.toObject();
-  delete tripObj._id;
-  delete tripObj.createdAt;
-  delete tripObj.updatedAt;
-
+  const tripObj = pickTripFields(trip.toObject());
   tripObj.destination = `${tripObj.destination} (Copy)`;
-  tripObj.user = userId;
 
-  const newTrip = new Trip(tripObj);
+  const newTrip = new Trip({ ...tripObj, user: userId });
   await newTrip.save();
   ApiResponse.send(res, 201, 'Trip duplicated successfully', newTrip);
 });
 
 export const toggleFavorite = catchAsync(async (req, res) => {
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
+  const userId = requireUserId(req);
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return ApiResponse.send(res, 400, 'Invalid trip ID');
   const trip = await Trip.findOne({ _id: req.params.id, user: userId });
   if (!trip) return ApiResponse.send(res, 404, 'Trip not found');
 
@@ -206,15 +234,16 @@ export const toggleFavorite = catchAsync(async (req, res) => {
 });
 
 export const getPublicTrip = catchAsync(async (req, res) => {
-  const trip = await Trip.findById(req.params.id).lean();
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return ApiResponse.send(res, 400, 'Invalid trip ID');
+  const trip = await Trip.findById(req.params.id).select('-user -__v').lean();
   if (!trip) return ApiResponse.send(res, 404, 'Trip not found');
-  delete trip.user;
   ApiResponse.send(res, 200, 'Public trip fetched successfully', trip);
 });
 
 export const updateTrip = catchAsync(async (req, res) => {
-  const userId = req.user ? req.user.id : "65a000000000000000000000";
-  const body = { ...req.body };
+  const userId = requireUserId(req);
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return ApiResponse.send(res, 400, 'Invalid trip ID');
+  const body = pickTripFields(req.body);
 
   if (body.budget !== undefined) {
     const num = Number(body.budget);

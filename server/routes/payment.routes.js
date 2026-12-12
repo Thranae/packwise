@@ -1,6 +1,7 @@
 import express from 'express';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
+import { authMiddleware } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
 
@@ -18,16 +19,17 @@ function getRazorpayInstance() {
   });
 }
 
-// STEP 1: BACKEND - Create Order
+// STEP 1: BACKEND - Create Order (Authenticated)
 // POST /api/create-order
-router.post('/create-order', async (req, res) => {
+router.post('/create-order', authMiddleware, async (req, res) => {
   try {
     const { amount, currency = 'INR', receipt } = req.body;
+    const userId = String(req.user._id || req.user.id);
 
     const parsedAmount = Number(amount);
-    if (!parsedAmount || isNaN(parsedAmount) || parsedAmount < 100) {
+    if (!Number.isInteger(parsedAmount) || parsedAmount < 100 || parsedAmount > 10000000) {
       return res.status(400).json({
-        error: 'Amount is required and must be at least 100 paise (1 INR)',
+        error: 'Amount must be a valid integer between 100 paise (1 INR) and 10000000 paise',
       });
     }
 
@@ -39,9 +41,12 @@ router.post('/create-order', async (req, res) => {
     }
 
     const options = {
-      amount: Math.round(parsedAmount),
-      currency: String(currency).toUpperCase(),
-      receipt: String(receipt || `rcpt_${Date.now()}`),
+      amount: parsedAmount,
+      currency: String(currency).toUpperCase().slice(0, 3),
+      receipt: String(receipt || `rcpt_${Date.now()}`).slice(0, 40),
+      notes: {
+        user_id: userId,
+      },
     };
 
     const order = await razorpay.orders.create(options);
@@ -60,11 +65,12 @@ router.post('/create-order', async (req, res) => {
   }
 });
 
-// STEP 3: BACKEND - Verify Signature
+// STEP 3: BACKEND - Verify Signature (Authenticated + constant-time HMAC check)
 // POST /api/verify-payment
-router.post('/verify-payment', (req, res) => {
+router.post('/verify-payment', authMiddleware, async (req, res) => {
   try {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const userId = String(req.user._id || req.user.id);
 
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
       return res.status(400).json({
@@ -86,11 +92,24 @@ router.post('/verify-payment', (req, res) => {
     hmac.update(`${razorpay_order_id}|${razorpay_payment_id}`);
     const generatedSignature = hmac.digest('hex');
 
-    if (generatedSignature !== razorpay_signature) {
+    const sigA = Buffer.from(generatedSignature, 'utf8');
+    const sigB = Buffer.from(String(razorpay_signature), 'utf8');
+    if (sigA.length !== sigB.length || !crypto.timingSafeEqual(sigA, sigB)) {
       return res.status(400).json({
         success: false,
         error: 'Invalid signature. Payment verification failed.',
       });
+    }
+
+    const razorpay = getRazorpayInstance();
+    if (razorpay) {
+      const order = await razorpay.orders.fetch(String(razorpay_order_id));
+      if (order?.notes?.user_id && String(order.notes.user_id) !== userId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Order does not belong to the authenticated user.',
+        });
+      }
     }
 
     return res.status(200).json({

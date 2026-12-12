@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Package, Plus, CheckCircle2, Circle, MoreVertical, Bot, Clock, CloudRain, Sun, Thermometer, Scale, FileText, AlertTriangle, Briefcase, Home, Power, ShoppingCart, MessageSquare, X, Send, Scan, Users, Bell, Smartphone, MapPin, Shuffle, Shirt, Camera, Umbrella, Glasses, Headphones, Footprints, GripVertical, Check, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence, useMotionValue, useSpring, useTransform } from 'framer-motion';
-import axios from 'axios';
+import api from '@/services/api';
 import { PageTransition } from '@/components/common/PageTransition';
 import { Button } from '@/components/ui/Button';
 import { useTripContext } from '@/context/TripContext';
@@ -297,15 +297,13 @@ export default function PackingPage() {
       const startTime = Date.now();
       
       try {
-        const API_URL = import.meta.env.VITE_API_URL || '/api';
-        
         // 1. Fetch Weather
-        const weatherRes = await axios.get(`${API_URL}/weather/${encodeURIComponent(destinationStr)}`);
+        const weatherRes = await api.get(`/weather/${encodeURIComponent(destinationStr)}`);
         const weather = weatherRes.data;
         if (isMounted) setWeatherData(weather);
 
         // 2. Fetch AI Packing List
-        const packingRes = await axios.post(`${API_URL}/ai/packing`, {
+        const packingRes = await api.post('/ai/packing', {
           destination: destinationStr,
           weather: weather.current || {},
           duration: currentTrip.duration
@@ -548,8 +546,7 @@ export default function PackingPage() {
          finalSchedule = new Date(customSchedule).toISOString();
       }
 
-      const API_URL = import.meta.env.VITE_API_URL || '/api';
-      const response = await axios.post(`${API_URL}/sms/remind`, { 
+      const response = await api.post('/sms/remind', { 
         phoneNumber: reminderPhone,
         departureTime: currentTrip.startDate,
         customScheduledTime: finalSchedule
@@ -572,8 +569,7 @@ export default function PackingPage() {
     
     setIsSettingReminder(true);
     try {
-      const API_URL = import.meta.env.VITE_API_URL || '/api';
-      await axios.post(`${API_URL}/sms/cancel`, { phoneNumber: reminderPhone });
+      await api.post('/sms/cancel', { phoneNumber: reminderPhone });
       setReminderSet(false);
       setShowReminderInput(false);
       setCustomSchedule("");
@@ -645,7 +641,7 @@ export default function PackingPage() {
     };
 
     try {
-      const response = await axios.post(`${API_URL}/ai/chat`, {
+      const response = await api.post('/ai/chat', {
         message: userMessage,
         context: context
       });
@@ -704,8 +700,7 @@ export default function PackingPage() {
           : cat
       ));
 
-      const API_URL = import.meta.env.VITE_API_URL || '/api';
-      const res = await axios.post(`${API_URL}/ai/packing/alternative`, {
+      const res = await api.post('/ai/packing/alternative', {
         destination: currentTrip?.destination,
         item: item.text
       });
